@@ -2,8 +2,25 @@ from __future__ import annotations
 
 import os
 from typing import Optional, List, Dict, Any
+from urllib.parse import urljoin
 
 from openai import AsyncOpenAI
+
+
+def normalize_base_url(url: str | None) -> str:
+    """Clean up and normalize the base URL for an OpenAI-compatible API.
+
+    - Strips whitespace and trailing slashes.
+    - For Ollama URLs (containing :11434), ensures they end in /v1.
+    - Returns a default local Ollama URL if input is empty.
+    """
+    if not url:
+        return "http://localhost:11434/v1"
+    url = url.strip().rstrip("/")
+    # If it looks like a default Ollama URL and lacks /v1, add it
+    if ":11434" in url and not url.endswith("/v1"):
+        return url + "/v1"
+    return url
 
 
 class LLMService:
@@ -30,20 +47,18 @@ class LLMService:
     @classmethod
     def from_env(cls) -> "LLMService":
         # Prefer generic envs; fall back to legacy OLLAMA_* for backward compatibility
-        base_url = (
-            os.getenv("LLM_BASE_URL")
-            or os.getenv("OLLAMA_BASE_URL")
-            or "http://localhost:11434/v1"
-        )
+        raw_url = os.getenv("LLM_BASE_URL") or os.getenv("OLLAMA_BASE_URL")
+        base_url = normalize_base_url(raw_url)
         # Many OpenAI-compatible servers require a key; Ollama ignores it
+        # A blank key is explicitly allowed.
         api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or "ollama"
         model = os.getenv("LLM_MODEL") or os.getenv("OLLAMA_MODEL")
         # Allow override; default aligns with current UI expectations
         try:
             temperature = float(os.getenv("LLM_TEMPERATURE", "0.2"))
-        except ValueError:
+        except (ValueError, TypeError):
             temperature = 0.2
-        return cls(base_url=base_url, api_key=api_key, model=model, temperature=temperature)
+        return cls(base_url=base_url, api_key=api_key, model=model or "", temperature=temperature)
 
     @classmethod
     def from_config(
@@ -59,7 +74,7 @@ class LLMService:
         If temperature is None, uses 0.2.
         """
         return cls(
-            base_url=base_url,
+            base_url=normalize_base_url(base_url),
             api_key=api_key,
             model=model,
             temperature=0.2 if temperature is None else float(temperature),

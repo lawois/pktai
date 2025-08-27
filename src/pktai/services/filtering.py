@@ -12,7 +12,7 @@ Non-goals / Unsupported (raise NotImplementedError):
 
 Example usage with a preloaded capture:
     import pyshark
-    from pktai_tui.services.filtering import filter_packets
+    from pktai.services.filtering import filter_packets
 
     cap = pyshark.FileCapture("trace.pcapng")
     packets = list(cap)  # materialize first; do NOT pass a lazy capture

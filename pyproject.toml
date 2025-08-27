@@ -8,8 +8,8 @@ authors = [
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-  "textual>=0.70.0",
-  "pyshark>=0.6.0",
+  "textual==0.70.0",
+  "pyshark==0.6.0",
   "textual-fspicker>=0.4.0",
   "openai>=1.30.0",
   "PyYAML>=6.0.0",
@@ -21,7 +21,7 @@ Homepage = "https://github.com/kspviswa/pktai"
 Repository = "https://github.com/kspviswa/pktai"
 
 [project.scripts]
-pktai = "pktai_tui.app:main"
+pktai = "pktai.app:main"
 
 [project.optional-dependencies]
 dev = [
@@ -36,4 +36,4 @@ build-backend = "hatchling.build"
 # uv will use this pyproject for dependency resolution
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/pktai_tui"]
+packages = ["src/pktai"]

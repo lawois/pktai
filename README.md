@@ -27,11 +27,18 @@ Project URL: https://github.com/kspviswa/pktai
 
 Requires Python 3.10+.
 
-- Using pip:
+- **Using pipx (recommended):**
+  ```bash
+  pipx install pktai
+  ```
+  This installs `pktai` into an isolated environment, which is the safest way to run Python applications.
+
+- **Using pip:**
   ```bash
   pip install pktai
   ```
-- Using uv:
+
+- **Using uv:**
   ```bash
   uv add pktai
   ```
@@ -81,6 +88,26 @@ pktai
 
 - If the chat doesn’t work, ensure Ollama is running and the model is available: `ollama run qwen3:latest`.
 - To start without chat, simply use filtering and packet browsing; chat can be configured later.
+
+### Using with WSL (Windows Subsystem for Linux)
+
+When running pktai in WSL and connecting to an Ollama server running on the Windows host, you cannot use `localhost`. Instead, you must configure Ollama to listen on the network and connect from WSL using the Windows host's IP address.
+
+1.  **On Windows**, start Ollama and bind it to `0.0.0.0`:
+    ```powershell
+    $env:OLLAMA_HOST="0.0.0.0:11434"; ollama serve
+    ```
+
+2.  **In WSL**, find your Windows host's IP address:
+    ```bash
+    cat /etc/resolv.conf | grep nameserver | awk '{print $2}'
+    ```
+
+3.  **In WSL**, set the `LLM_BASE_URL` to this IP before running pktai:
+    ```bash
+    export LLM_BASE_URL=http://<YOUR_WINDOWS_IP>:11434
+    pktai
+    ```
 
 ## Project
 

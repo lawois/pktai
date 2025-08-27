@@ -1,6 +1,6 @@
 import pytest
 
-from pktai_tui.services.filtering import filter_packets, Lexer, Parser
+from pktai.services.filtering import filter_packets, Lexer, Parser
 
 
 class FakeLayer:

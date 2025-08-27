@@ -7,18 +7,29 @@ from textual import work
 from textual.reactive import reactive
 from textual.containers import Horizontal, Vertical, Container, VerticalScroll
 from textual_fspicker import FileOpen
-from textual.widgets import Header, Footer, Tree, Input, Button, Static, LoadingIndicator, DataTable
+from textual.widgets import Header, Footer, Tree, Input, Button, Static, LoadingIndicator, DataTable, Label
+from textual.screen import ModalScreen
 import os
 import textwrap
 import asyncio
+import webbrowser
 from rich.text import Text
 from rich.markdown import Markdown as RichMarkdown
 from urllib.parse import urlparse
 
 from .models import PacketRow
-from .services.config import ensure_initialized as cfg_ensure_initialized
+from .services.config import (
+    ensure_initialized as cfg_ensure_initialized,
+    get_config_path,
+    upsert_provider,
+)
 from .ui import PacketList, SettingsScreen, DataViewer
-from .services.capture import parse_capture, build_packet_view
+from .services.capture import (
+    parse_capture,
+    build_packet_view,
+    TSharkNotFound,
+    resolve_tshark_path,
+)
 from .services.capture import packets_to_text
 from .services.filtering import filter_packets, nl_to_display_filter
 from .services import LLMService
@@ -509,11 +520,164 @@ class ChatPane(Container):
         self.app.notify(f"Unknown command: /{cmd}", severity="warning")
 
 
+class TsharkErrorScreen(ModalScreen):
+    """Modal dialog to inform the user that TShark is not found."""
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="tshark_error_dialog"):
+            yield Label("TShark Not Found", id="tshark_error_title")
+            yield Static(
+                "pktai requires TShark to be installed and on your PATH.\n"
+                "Please install Wireshark and include the TShark component.",
+                id="tshark_error_message",
+            )
+            with Horizontal(id="tshark_error_buttons"):
+                yield Button("Open Wireshark Download Page", id="open_wireshark", variant="primary")
+                yield Button("Dismiss", id="dismiss_error")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "open_wireshark":
+            webbrowser.open("https://www.wireshark.org/download.html")
+            self.app.pop_screen()
+        elif event.button.id == "dismiss_error":
+            self.app.pop_screen()
+
+
+from textual.widgets import TabbedContent, TabPane, RadioSet, RadioButton
+
+class SetupWizard(ModalScreen):
+    """A modal screen to guide users through first-time setup."""
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="wizard_dialog", classes="modal"):
+            yield Label("Welcome to pktai!", id="wizard_title")
+            with TabbedContent(initial="welcome"):
+                with TabPane("1. Welcome", id="welcome"):
+                    yield Static("This wizard will help you configure the necessary settings to run pktai.", classes="wizard-text")
+                with TabPane("2. TShark", id="tshark"):
+                    yield Static("Checking for TShark...", id="tshark_status")
+                    yield Button("Open Wireshark Download Page", id="open_wireshark", variant="primary", classes="wizard-button")
+                with TabPane("3. AI Model", id="model"):
+                    yield Static("Select your AI model provider:", classes="wizard-text")
+                    yield RadioSet(
+                        RadioButton("Ollama (local)", id="ollama", value=True),
+                        RadioButton("Custom OpenAI-compatible", id="custom"),
+                    )
+                    yield Label("Base URL:")
+                    yield Input("http://localhost:11434", id="base_url")
+                    yield Label("API Key (optional for Ollama):")
+                    yield Input("", placeholder="ollama", id="api_key")
+                    yield Button("Test Connection", id="test_connection")
+                    yield Static("", id="connection_status")
+
+            with Horizontal(classes="wizard-buttons"):
+                yield Button("Save and Finish", variant="success", id="finish")
+
+    def on_mount(self) -> None:
+        self.query_one("#open_wireshark").display = False
+        self.run_worker(self.check_tshark)
+
+    async def check_tshark(self) -> None:
+        tshark_path = resolve_tshark_path()
+        status_widget = self.query_one("#tshark_status", Static)
+        button = self.query_one("#open_wireshark", Button)
+        if tshark_path:
+            status_widget.update("[green]✅ TShark found at:[/green] " + tshark_path)
+            button.display = False
+        else:
+            status_widget.update("[red]❌ TShark not found.[/red]\nPlease install Wireshark with TShark, or set the TSHARK_PATH environment variable.")
+            button.display = True
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "open_wireshark":
+            webbrowser.open("https://www.wireshark.org/download.html")
+
+        elif event.button.id == "test_connection":
+            status = self.query_one("#connection_status", Static)
+            status.update("Testing...")
+            base_url = self.query_one("#base_url", Input).value
+            api_key = self.query_one("#api_key", Input).value
+            llm_service = LLMService.from_config(base_url=base_url, api_key=api_key, model="dummy")
+            ok, _, err = await llm_service.ping()
+            if ok:
+                status.update("[green]✅ Connection successful![/green]")
+            else:
+                status.update(f"[red]❌ Connection failed:[/red]\n{err}")
+
+        elif event.button.id == "finish":
+            # Save the config
+            base_url = self.query_one("#base_url", Input).value
+            api_key = self.query_one("#api_key", Input).value
+            alias = "Ollama" if self.query_one("#ollama", RadioButton).value else "Custom"
+
+            if base_url:
+                upsert_provider(alias=alias, base_url=base_url, api_key=api_key, supports_list=True)
+
+            self.app.pop_screen()
+
+    def on_radio_set_changed(self, event: RadioSet.Changed) -> None:
+        if event.radio_set.pressed_button.id == "ollama":
+            self.query_one("#base_url", Input).value = "http://localhost:11434"
+            self.query_one("#api_key", Input).value = ""
+            self.query_one("#api_key", Input).placeholder = "ollama"
+        else: # custom
+             self.query_one("#base_url", Input).value = ""
+             self.query_one("#api_key", Input).value = ""
+             self.query_one("#api_key", Input).placeholder = "Your API Key"
+
+
+
 class PktaiTUI(App):
     TITLE = "pktai 🤖"
     SUB_TITLE = "AI-assisted packet analysis in your terminal 💻"
     # Minimal CSS purely for layout sizing
     CSS = """
+    .modal {
+        align: center middle;
+        width: 80;
+        height: 20;
+        border: thick $primary;
+        background: $surface;
+    }
+    #wizard_title {
+        width: 100%;
+        content-align: center;
+        margin-bottom: 1;
+    }
+    .wizard-text {
+        margin: 1 2;
+    }
+    .wizard-button {
+        margin: 1 auto;
+    }
+    .wizard-buttons {
+        width: 100%;
+        align: center middle;
+        margin-top: 1;
+    }
+
+
+    #tshark_error_dialog {
+        align: center middle;
+        width: 60;
+        height: 12;
+        border: thick $primary;
+        background: $surface;
+    }
+    #tshark_error_title {
+        width: 100%;
+        content-align: center;
+        margin-bottom: 1;
+    }
+    #tshark_error_message {
+        margin: 1 2;
+    }
+    #tshark_error_buttons {
+        width: 100%;
+        align: center middle;
+        margin-top: 1;
+    }
+
     Screen { layout: vertical; }
     #body { layout: horizontal; height: 1fr; }
     #left { width: 3fr; layout: vertical; }
@@ -574,6 +738,15 @@ class PktaiTUI(App):
         yield Footer()
 
     def on_mount(self) -> None:
+        # First-run / dependency checks
+        config_path = get_config_path()
+        is_first_run = not config_path.exists()
+        tshark_path = resolve_tshark_path()
+
+        if is_first_run or not tshark_path:
+            # Defer pushing the screen until the app is fully mounted
+            self.call_after_refresh(self.push_screen, SetupWizard())
+
         # Ensure ~/.pktai/pktai.yaml exists so providers/models can be loaded
         try:
             cfg_ensure_initialized()
@@ -640,6 +813,10 @@ class PktaiTUI(App):
         # Run parsing in a background worker thread to avoid blocking UI
         self.parse_packets(path)
 
+    def show_tshark_error(self) -> None:
+        """Show a modal dialog explaining that TShark is missing."""
+        self.push_screen(TsharkErrorScreen())
+
     @work(thread=True, exclusive=True)
     def parse_packets(self, path: Path) -> None:
         """Parse packets and feed the table incrementally (background thread)."""
@@ -647,12 +824,15 @@ class PktaiTUI(App):
             self.call_from_thread(self.packet_list.add_packet, row, details, per_layer, proto, per_layer_lines)
         # Reset store
         self._raw_packets = []
-        parse_capture(
-            path,
-            emit,
-            notify_error=lambda msg: self.call_from_thread(self.notify, msg, severity="error"),
-            on_packet_obj=lambda pkt: self._raw_packets.append(pkt),
-        )
+        try:
+            parse_capture(
+                path,
+                emit,
+                notify_error=lambda msg: self.call_from_thread(self.notify, msg, severity="error"),
+                on_packet_obj=lambda pkt: self._raw_packets.append(pkt),
+            )
+        except TSharkNotFound:
+            self.call_from_thread(self.show_tshark_error)
 
     # -------------------- Filtering workflow (LLM-callable) --------------------
     def rebuild_from_packets(self, packets: list[object]) -> None:
@@ -882,9 +1062,103 @@ class PktaiTUI(App):
 
 
 
+async def run_doctor():
+    """Run a series of checks to ensure the environment is set up correctly."""
+    import sys
+    from .services.capture import resolve_tshark_path
+    from .services.llm import LLMService
+
+    print("---  pktai doctor ---")
+    all_ok = True
+
+    # 1. Python version
+    print("\n[1] Checking Python version...")
+    py_version = sys.version_info
+    print(f"  - Found Python {py_version.major}.{py_version.minor}.{py_version.micro}")
+    if py_version < (3, 10):
+        print("  - ❌ FAIL: pktai requires Python 3.10 or newer.")
+        all_ok = False
+    else:
+        print("  - ✅ PASS: Python version is supported.")
+
+    # 2. TShark
+    print("\n[2] Checking for TShark...")
+    tshark_path = resolve_tshark_path()
+    if tshark_path:
+        print(f"  - Found TShark at: {tshark_path}")
+        print("  - ✅ PASS: TShark is available.")
+    else:
+        print("  - ❌ FAIL: TShark not found.")
+        print("    - FIX: Install Wireshark (https://www.wireshark.org/download.html) and include the TShark component.")
+        print("    -      Alternatively, set the TSHARK_PATH environment variable to the location of your tshark executable.")
+        all_ok = False
+
+    # 3. Model Endpoint
+    print("\n[3] Checking model endpoint connectivity...")
+    llm_service = LLMService.from_env()
+    print(f"  - Pinging base URL: {llm_service.base_url}")
+    model_name = llm_service.model or "(not set)"
+    print(f"  - Using model: {model_name}")
+
+    if not model_name or model_name == "ollama":
+        print("  - WARNING: LLM_MODEL is not set. Falling back to default 'ollama'.")
+
+    try:
+        ok, models, err = await llm_service.ping()
+        if ok:
+            print("  - ✅ PASS: Successfully connected to model endpoint.")
+            if models:
+                print(f"    - Available models: {', '.join(models)}")
+        else:
+            print("  - ❌ FAIL: Could not connect to model endpoint.")
+            print(f"    - ERROR: {err}")
+            print("    - FIX: Ensure your model provider (e.g., Ollama) is running and accessible at the base URL.")
+            print("    -      Verify your LLM_BASE_URL and LLM_API_KEY environment variables.")
+            all_ok = False
+    except Exception as e:
+        print(f"  - ❌ FAIL: An unexpected error occurred during model ping: {e}")
+        all_ok = False
+
+
+    print("\n--- Doctor summary ---")
+    if all_ok:
+        print("✅ All checks passed! You are good to go. 🚀")
+    else:
+        print("❌ Some checks failed. Please review the messages above and follow the 'FIX' instructions.")
+    print("-" * 22)
+
+
 def main() -> None:
-    app = PktaiTUI()
-    app.run()
+    import sys
+    import argparse
+
+    # Set Windows-specific asyncio policy
+    if sys.platform.startswith("win"):
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+    parser = argparse.ArgumentParser(
+        description="pktai: AI-assisted packet analysis in your terminal.",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="""
+Commands:
+  (no command)  Launch the Textual UI (default).
+  doctor        Run checks to diagnose environment issues.
+"""
+    )
+    parser.add_argument(
+        "command",
+        nargs="?",
+        default="tui",
+        choices=["tui", "doctor"],
+        help="Command to run (default: tui).",
+    )
+    args = parser.parse_args()
+
+    if args.command == "doctor":
+        asyncio.run(run_doctor())
+    elif args.command == "tui":
+        app = PktaiTUI()
+        app.run()
 
 
 if __name__ == "__main__":

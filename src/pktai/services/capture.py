@@ -1,6 +1,8 @@
 from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Any
+import os
+import shutil
 
 from ..models import PacketRow
 
@@ -9,6 +11,38 @@ try:
     import pyshark  # type: ignore
 except Exception:  # pragma: no cover - handled at runtime
     pyshark = None  # type: ignore
+
+
+class TSharkNotFound(Exception):
+    """Custom exception for when TShark is not found."""
+    pass
+
+
+def resolve_tshark_path() -> str | None:
+    """Find TShark executable, checking common paths.
+
+    Returns:
+        The path to `tshark.exe` or `None` if not found.
+    """
+    # 1) Respect explicit env var
+    p = os.getenv("TSHARK_PATH")
+    if p and os.path.exists(p):
+        return p
+    # 2) Check PATH
+    p = shutil.which("tshark")
+    if p:
+        return p
+    # 3) Common Windows install locations
+    if os.name == "nt":
+        candidates = [
+            r"C:\Program Files\Wireshark\tshark.exe",
+            r"C:\Program Files (x86)\Wireshark\tshark.exe",
+        ]
+        for c in candidates:
+            if os.path.exists(c):
+                return c
+    # Not found
+    return None
 
 
 EmitFn = Callable[[PacketRow, str | None, dict[str, str], str | None, dict[str, list[str]]], None]
@@ -283,9 +317,20 @@ def parse_capture(
             notify_error("PyShark is not installed. Please run: uv sync")
         return
 
+    # Try to find TShark and pass path to pyshark
+    tshark_path = resolve_tshark_path()
+    kwargs = {"keep_packets": False}
+    if tshark_path:
+        kwargs["tshark_path"] = tshark_path
+
     try:
-        cap = pyshark.FileCapture(str(path), keep_packets=False)
+        cap = pyshark.FileCapture(str(path), **kwargs)
     except Exception as e:  # pragma: no cover
+        # If TShark is missing, pyshark raises a generic exception.
+        # Raise our custom exception to be handled by the UI.
+        if not tshark_path:
+            raise TSharkNotFound("TShark not found.") from e
+
         if notify_error:
             notify_error(f"Failed to open capture: {e}")
         return
